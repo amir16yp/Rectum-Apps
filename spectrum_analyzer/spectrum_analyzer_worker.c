@@ -28,6 +28,25 @@ struct SpectrumAnalyzerWorker {
     uint8_t channel_ss[NUM_CHANNELS];
 };
 
+/* RSSI settle after SRX. DN505 measured ~2 ms at the 58 kHz filter and a few
+ * hundred microseconds at ~100 kHz; the 270 kHz default filter is faster still.
+ * furi_delay_ms() cannot express this: it adds a tick, so delay_ms(3) slept 4 ms. */
+#define SPECTRUM_RSSI_SETTLE_US_DEFAULT 300U
+#define SPECTRUM_RSSI_SETTLE_US_NARROW  2000U
+
+/* Gap between sweeps so the GUI thread can draw. The old 50 ms sleep (51 ms
+ * at the 1 kHz tick) was most of the frame once the per-channel sleep was gone. */
+#define SPECTRUM_SWEEP_YIELD_MS 5U
+
+/* load_custom_preset() sends SRES. Repeating that every sweep discards the
+ * synthesizer calibration and rewrites registers that only change with modulation. */
+static void spectrum_analyzer_worker_apply_preset(
+    SpectrumAnalyzerWorker* instance,
+    const uint8_t* preset) {
+    subghz_devices_load_preset(
+        instance->radio_device, FuriHalSubGhzPresetCustom, (uint8_t*)preset);
+}
+
 /* set the channel bandwidth */
 void spectrum_analyzer_worker_set_filter(SpectrumAnalyzerWorker* instance) {
     uint8_t filter_config[2][2] = {
@@ -59,13 +78,6 @@ static int32_t spectrum_analyzer_worker_thread(void* context) {
     SpectrumAnalyzerWorker* instance = context;
 
     FURI_LOG_D("SpectrumWorker", "spectrum_analyzer_worker_thread: Start");
-
-    // Start CC1101
-    subghz_devices_reset(instance->radio_device);
-    subghz_devices_load_preset(instance->radio_device, FuriHalSubGhzPresetOok650Async, NULL);
-    subghz_devices_set_frequency(instance->radio_device, 433920000);
-    subghz_devices_flush_rx(instance->radio_device);
-    subghz_devices_set_rx(instance->radio_device);
 
     // Default modulation
     const uint8_t default_modulation[] = {
@@ -189,21 +201,26 @@ static int32_t spectrum_analyzer_worker_thread(void* context) {
 
     const uint8_t* modulations[] = {default_modulation, narrow_modulation};
 
+    // TODO: Check filter!
+    // spectrum_analyzer_worker_set_filter(instance);
+
+    uint8_t active_modulation = instance->modulation;
+    spectrum_analyzer_worker_apply_preset(instance, modulations[active_modulation]);
+
     while(instance->should_work) {
-        furi_delay_ms(50);
+        furi_delay_ms(SPECTRUM_SWEEP_YIELD_MS);
 
-        // FURI_LOG_T("SpectrumWorker", "spectrum_analyzer_worker_thread: Worker Loop");
-        subghz_devices_idle(instance->radio_device);
-        subghz_devices_load_preset(
-            instance->radio_device,
-            FuriHalSubGhzPresetCustom,
-            (uint8_t*)modulations[instance->modulation]);
-        //subghz_devices_load_preset(
-        //    instance->radio_device, FuriHalSubGhzPresetCustom, (uint8_t*)default_modulation);
-        //furi_hal_subghz_load_custom_preset(modulations[instance->modulation]);
+        // Width does not change the channel filter (set_filter is unused). The
+        // dwell follows the preset that is actually on the radio.
+        uint8_t modulation = instance->modulation;
+        if(modulation != active_modulation) {
+            active_modulation = modulation;
+            spectrum_analyzer_worker_apply_preset(instance, modulations[active_modulation]);
+        }
 
-        // TODO: Check filter!
-        // spectrum_analyzer_worker_set_filter(instance);
+        const uint32_t rssi_settle_us = (active_modulation == NARROW_MODULATION) ?
+                                            SPECTRUM_RSSI_SETTLE_US_NARROW :
+                                            SPECTRUM_RSSI_SETTLE_US_DEFAULT;
 
         instance->max_rssi_dec = 0;
 
@@ -211,6 +228,11 @@ static int32_t spectrum_analyzer_worker_thread(void* context) {
         for(uint8_t ch_offset = 0, chunk = 0; ch_offset < CHUNK_SIZE;
             ++chunk >= NUM_CHUNKS && ++ch_offset && (chunk = 0)) {
             uint8_t ch = chunk * CHUNK_SIZE + ch_offset;
+
+            // set_frequency() strobes SCAL and waits until the chip reports IDLE.
+            // SCAL is only specified from IDLE, and that wait has no timeout, so
+            // leave RX before asking for the next channel.
+            subghz_devices_idle(instance->radio_device);
 
             if(subghz_devices_is_frequency_valid(
                    instance->radio_device,
@@ -220,7 +242,7 @@ static int32_t spectrum_analyzer_worker_thread(void* context) {
                     instance->channel0_frequency + (ch * instance->spacing));
 
             subghz_devices_set_rx(instance->radio_device);
-            furi_delay_ms(3);
+            furi_delay_us(rssi_settle_us);
 
             //         dec      dBm
             //max_ss = 127 ->  -10.5
@@ -235,7 +257,8 @@ static int32_t spectrum_analyzer_worker_thread(void* context) {
                 instance->max_rssi_channel = ch;
             }
 
-            subghz_devices_idle(instance->radio_device);
+            // delay_us busy-waits. Yield so input and the GUI run during the sweep.
+            furi_delay_ms(0);
         }
 
         // FURI_LOG_T("SpectrumWorker", "channel_ss[0]: %u", instance->channel_ss[0]);
@@ -258,6 +281,8 @@ SpectrumAnalyzerWorker* spectrum_analyzer_worker_alloc() {
     FURI_LOG_D("Spectrum", "spectrum_analyzer_worker_alloc: Start");
 
     SpectrumAnalyzerWorker* instance = malloc(sizeof(SpectrumAnalyzerWorker));
+
+    instance->modulation = DEFAULT_MODULATION;
 
     instance->thread = furi_thread_alloc();
     furi_thread_set_name(instance->thread, "SpectrumWorker");

@@ -25,6 +25,7 @@
 #include <lib/subghz/registry.h>
 #include <lib/subghz/subghz_file_encoder_worker.h>
 #include <lib/flipper_format/flipper_format.h>
+#include <lib/flipper_format/flipper_format_i.h>
 #include <lib/subghz/blocks/encoder.h>
 #include <lib/subghz/blocks/decoder.h>
 #include <lib/subghz/blocks/generic.h>
@@ -98,6 +99,152 @@ static void sub_analyzer_popup_callback(void* context) {
     view_dispatcher_switch_to_view(app->view_dispatcher, SubAnalyzerViewSubmenu);
 }
 
+/* Bytes pulled from the file at a time. A token that crosses this boundary
+ * stays in the few fields below, not in a string. */
+#define SUB_ANALYZER_RAW_CHUNK 256
+
+static const char sub_analyzer_raw_key[] = "RAW_Data";
+
+typedef struct {
+    int positive_count;
+    int negative_count;
+    int64_t total_duration;
+    int32_t shortest_positive;
+    int32_t shortest_negative;
+    bool saw_raw;
+
+    uint8_t key_pos;
+    bool key_done;
+    bool in_value;
+    bool skip_line;
+    bool in_number;
+    bool negative;
+    bool overflow;
+    int32_t value;
+} SubAnalyzerRawScan;
+
+static void sub_analyzer_raw_commit(SubAnalyzerRawScan* scan) {
+    if(scan->in_number && !scan->overflow && scan->value > 0) {
+        if(scan->negative) {
+            scan->negative_count++;
+            if(scan->value < scan->shortest_negative) scan->shortest_negative = scan->value;
+        } else {
+            scan->positive_count++;
+            if(scan->value < scan->shortest_positive) scan->shortest_positive = scan->value;
+        }
+        scan->total_duration += scan->value;
+    }
+    scan->in_number = false;
+    scan->negative = false;
+    scan->overflow = false;
+    scan->value = 0;
+}
+
+static void sub_analyzer_raw_line(SubAnalyzerRawScan* scan) {
+    if(scan->in_value) sub_analyzer_raw_commit(scan);
+    scan->key_pos = 0;
+    scan->key_done = false;
+    scan->in_value = false;
+    scan->skip_line = false;
+}
+
+static void sub_analyzer_raw_feed(SubAnalyzerRawScan* scan, char c) {
+    if(c == '\r') return;
+
+    if(c == '\n') {
+        sub_analyzer_raw_line(scan);
+        return;
+    }
+
+    if(scan->skip_line) return;
+
+    if(!scan->key_done) {
+        if(c == sub_analyzer_raw_key[scan->key_pos]) {
+            scan->key_pos++;
+            if(sub_analyzer_raw_key[scan->key_pos] == '\0') scan->key_done = true;
+        } else {
+            scan->skip_line = true;
+        }
+        return;
+    }
+
+    if(!scan->in_value) {
+        if(c == ':') {
+            scan->in_value = true;
+            scan->saw_raw = true;
+        } else if(c != ' ' && c != '\t') {
+            scan->skip_line = true;
+        }
+        return;
+    }
+
+    if(c == ' ' || c == '\t' || c == ',') {
+        sub_analyzer_raw_commit(scan);
+        return;
+    }
+
+    if(c == '-' && !scan->in_number) {
+        scan->in_number = true;
+        scan->negative = true;
+        return;
+    }
+
+    if(c >= '0' && c <= '9') {
+        if(!scan->in_number) {
+            scan->in_number = true;
+            scan->negative = false;
+        }
+        if(!scan->overflow) {
+            int digit = c - '0';
+            if(scan->value > (INT32_MAX - digit) / 10) {
+                scan->overflow = true;
+            } else {
+                scan->value = scan->value * 10 + digit;
+            }
+        }
+        return;
+    }
+
+    sub_analyzer_raw_commit(scan);
+}
+
+/* Every RAW_Data line in the file. Count, sum, and minimum are updated per
+ * token and the token is dropped. furi_delay_ms(0) yields so the GUI thread
+ * can draw the loading view between chunks. */
+static bool sub_analyzer_scan_raw(FlipperFormat* format, SubAnalyzerRawScan* scan) {
+    scan->positive_count = 0;
+    scan->negative_count = 0;
+    scan->total_duration = 0;
+    scan->shortest_positive = INT32_MAX;
+    scan->shortest_negative = INT32_MAX;
+    scan->saw_raw = false;
+    scan->key_pos = 0;
+    scan->key_done = false;
+    scan->in_value = false;
+    scan->skip_line = false;
+    scan->in_number = false;
+    scan->negative = false;
+    scan->overflow = false;
+    scan->value = 0;
+
+    flipper_format_rewind(format);
+    Stream* stream = flipper_format_get_raw_stream(format);
+    uint8_t chunk[SUB_ANALYZER_RAW_CHUNK];
+
+    while(true) {
+        size_t n = stream_read(stream, chunk, sizeof(chunk));
+        if(n == 0) break;
+
+        for(size_t i = 0; i < n; i++) {
+            sub_analyzer_raw_feed(scan, (char)chunk[i]);
+        }
+        furi_delay_ms(0);
+    }
+
+    if(scan->in_value) sub_analyzer_raw_commit(scan);
+    return scan->saw_raw;
+}
+
 // Main analysis function
 static void sub_analyzer_analyze_file(SubAnalyzerApp* app, const char* path) {
     view_dispatcher_switch_to_view(app->view_dispatcher, SubAnalyzerViewLoading);
@@ -148,9 +295,10 @@ static void sub_analyzer_analyze_file(SubAnalyzerApp* app, const char* path) {
         flipper_format_read_uint32(format, "Frequency", &frequency, 1);
         flipper_format_read_string(format, "Preset", preset_name);
         
-        // Check if RAW or Protocol
-        FuriString* raw_data = furi_string_alloc();
-        bool is_raw = flipper_format_read_string(format, "RAW_Data", raw_data);
+        // RAW_Data is many lines in a long capture. Scan the stream instead of
+        // reading one of them into a string.
+        SubAnalyzerRawScan raw;
+        bool is_raw = sub_analyzer_scan_raw(format, &raw);
         
         if(is_raw) {
             // RAW file analysis
@@ -166,57 +314,18 @@ static void sub_analyzer_analyze_file(SubAnalyzerApp* app, const char* path) {
                                       furi_string_get_cstr(preset_name));
             }
             
-            // Analyze RAW timings
-            const char* raw_str = furi_string_get_cstr(raw_data);
-            int positive_count = 0;
-            int negative_count = 0;
-            int64_t total_duration = 0;
-            int32_t shortest_positive = INT32_MAX;
-            int32_t shortest_negative = INT32_MAX;
-            
-            // Parse timings
-            const char* p = raw_str;
-            while(*p) {
-                while(*p == ' ' || *p == ',') p++;
-                if(!*p) break;
-                
-                int32_t value = 0;
-                bool negative = false;
-                if(*p == '-') {
-                    negative = true;
-                    p++;
-                }
-                
-                while(*p >= '0' && *p <= '9') {
-                    value = value * 10 + (*p - '0');
-                    p++;
-                }
-                
-                if(value > 0) {
-                    if(negative) {
-                        negative_count++;
-                        if(value < shortest_negative) shortest_negative = value;
-                    } else {
-                        positive_count++;
-                        if(value < shortest_positive) shortest_positive = value;
-                    }
-                    
-                    total_duration += value;
-                }
-            }
-            
             furi_string_cat_printf(app->text_buffer, "\nSignal Analysis:\n");
             furi_string_cat_printf(app->text_buffer, "Total pulses: %d\n", 
-                                  positive_count + negative_count);
-            furi_string_cat_printf(app->text_buffer, "High pulses: %d\n", positive_count);
-            furi_string_cat_printf(app->text_buffer, "Low pulses: %d\n", negative_count);
+                                  raw.positive_count + raw.negative_count);
+            furi_string_cat_printf(app->text_buffer, "High pulses: %d\n", raw.positive_count);
+            furi_string_cat_printf(app->text_buffer, "Low pulses: %d\n", raw.negative_count);
             furi_string_cat_printf(app->text_buffer, "Duration: %lld.%03lld ms\n", 
-                                  total_duration / 1000, total_duration % 1000);
+                                  raw.total_duration / 1000, raw.total_duration % 1000);
             
             // Estimate symbol rate based on shortest pulse
-            int32_t min_pulse = shortest_positive;
-            if(shortest_negative < min_pulse && shortest_negative < INT32_MAX) {
-                min_pulse = shortest_negative;
+            int32_t min_pulse = raw.shortest_positive;
+            if(raw.shortest_negative < min_pulse && raw.shortest_negative < INT32_MAX) {
+                min_pulse = raw.shortest_negative;
             }
             
             if(min_pulse < INT32_MAX && min_pulse > 0) {
@@ -231,6 +340,8 @@ static void sub_analyzer_analyze_file(SubAnalyzerApp* app, const char* path) {
             }
             
         } else {
+            // The scan left the stream at EOF.
+            flipper_format_rewind(format);
             // Protocol file - read protocol name
             if(flipper_format_read_string(format, "Protocol", protocol_name)) {
                 furi_string_cat_printf(app->text_buffer, "=== Protocol: %s ===\n", 
@@ -577,7 +688,6 @@ static void sub_analyzer_analyze_file(SubAnalyzerApp* app, const char* path) {
             }
         }
         
-        furi_string_free(raw_data);
         furi_string_free(temp_str);
         
     } while(false);

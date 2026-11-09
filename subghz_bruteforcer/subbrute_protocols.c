@@ -624,10 +624,6 @@ static const char* subbrute_key_file_start_no_tail =
     "Filetype: Flipper SubGhz Key File\nVersion: 1\nFrequency: %u\nPreset: %s\nProtocol: %s\nBit: %d\nKey: %s\n";
 static const char* subbrute_key_file_start_with_tail =
     "Filetype: Flipper SubGhz Key File\nVersion: 1\nFrequency: %u\nPreset: %s\nProtocol: %s\nBit: %d\nKey: %s\nTE: %d\n";
-static const char* subbrute_key_small_no_tail = "Bit: %d\nKey: %s\nRepeat: %d\n";
-//static const char* subbrute_key_small_raw =
-//    "Filetype: Flipper SubGhz Key File\nVersion: 1\nFrequency: %u\nPreset: %s\nProtocol: %s\nBit: %d\n";
-static const char* subbrute_key_small_with_tail = "Bit: %d\nKey: %s\nTE: %d\nRepeat: %d\n";
 
 const uint8_t lut_uni_alarm_smsc[] = {0x00, 0x02, 0x03}; // 00, 10, 11
 const uint8_t lut_pt2260[] = {0x00, 0x01, 0x03}; // 00, 01, 11
@@ -684,149 +680,142 @@ SubBruteFileProtocol subbrute_protocol_file_protocol_name(FuriString* name) {
     return UnknownFileProtocol;
 }
 
-void subbrute_protocol_create_candidate_for_existing_file(
-    FuriString* candidate,
+static const char subbrute_hex_digits[] = "0123456789ABCDEF";
+
+// Eight bytes rendered as "XX XX XX XX XX XX XX XX".
+#define SUBBRUTE_KEY_TEXT_LEN 23
+
+static void subbrute_pack_trits(
+    uint8_t key[8],
+    uint64_t step,
+    const uint8_t* lut,
+    uint8_t shift,
+    uint64_t gate) {
+    uint64_t total = 0;
+    for(size_t j = 0; j < 8; j++) {
+        total |= (uint64_t)lut[step % 3] << (2 * j);
+        double sub_step = (double)step / 3;
+        step = (uint64_t)floor(sub_step);
+    }
+    total <<= shift;
+    total |= gate;
+    for(int i = 0; i < 8; i++) {
+        key[i] = (uint8_t)((total >> (8 * (7 - i))) & 0xFF);
+    }
+}
+
+static void subbrute_key_bytes_default(
+    uint8_t key[8],
+    SubBruteFileProtocol file,
+    uint64_t step,
+    uint8_t opencode) {
+    memset(key, 0, 8);
+    if(file == SMC5326FileProtocol) {
+        subbrute_pack_trits(key, step, lut_uni_alarm_smsc, 9, gate_smsc);
+    } else if(file == UNILARMFileProtocol) {
+        subbrute_pack_trits(key, step, lut_uni_alarm_smsc, 9, gate_uni_alarm);
+    } else if(file == PT2260FileProtocol) {
+        subbrute_pack_trits(key, step, lut_pt2260, 8, gate_pt2260);
+    } else if(file == PT2262FileProtocol) {
+        uint64_t gate_pt2262 = 0x03;
+        if(opencode == 1) {
+            gate_pt2262 = 0x0C;
+        } else if(opencode == 2) {
+            gate_pt2262 = 0x30;
+        } else if(opencode == 3) {
+            gate_pt2262 = 0xC0;
+        } else if(opencode == 4) {
+            gate_pt2262 = 0xF0;
+        } else if(opencode == 5) {
+            gate_pt2262 = 0x10;
+        } else if(opencode == 6) {
+            gate_pt2262 = 0x04;
+        } else if(opencode == 7) {
+            gate_pt2262 = 0x40;
+        } else if(opencode == 8) {
+            gate_pt2262 = 0xC3;
+        }
+        subbrute_pack_trits(key, step, lut_pt2262, 8, gate_pt2262);
+    } else {
+        for(int i = 0; i < 8; i++) {
+            key[i] = (uint8_t)((step >> (8 * (7 - i))) & 0xFF);
+        }
+    }
+}
+
+static void subbrute_key_bytes_file(
+    uint8_t key[8],
     uint64_t step,
     size_t bit_index,
     uint64_t file_key,
     bool two_bytes) {
-    uint8_t p[8] = {0};
     for(int i = 0; i < 8; i++) {
-        p[i] = (uint8_t)(file_key >> 8 * (7 - i)) & 0xFF;
+        key[i] = (uint8_t)((file_key >> (8 * (7 - i))) & 0xFF);
     }
-    uint8_t low_byte = step & (0xff);
-    uint8_t high_byte = (step >> 8) & 0xff;
-
-    size_t size = sizeof(uint64_t);
-    for(size_t i = 0; i < size; i++) {
-        if(i == bit_index - 1 && two_bytes) {
-            furi_string_cat_printf(candidate, "%02X %02X", high_byte, low_byte);
-            i++;
-        } else if(i == bit_index) {
-            furi_string_cat_printf(candidate, "%02X", low_byte);
-        } else if(p[i] != 0) {
-            furi_string_cat_printf(candidate, "%02X", p[i]);
-        } else {
-            furi_string_cat_printf(candidate, "%s", "00");
-        }
-
-        if(i < size - 1) {
-            furi_string_push_back(candidate, ' ');
-        }
+    if(two_bytes && bit_index > 0) {
+        key[bit_index - 1] = (uint8_t)((step >> 8) & 0xFF);
     }
-
-#ifdef FURI_DEBUG
-    FURI_LOG_D(TAG, "file candidate: %s, step: %lld", furi_string_get_cstr(candidate), step);
-#endif
+    if(bit_index < 8) {
+        key[bit_index] = (uint8_t)(step & 0xFF);
+    }
 }
 
-void subbrute_protocol_create_candidate_for_default(
-    FuriString* candidate,
-    SubBruteFileProtocol file,
-    uint64_t step,
-    uint8_t opencode) {
-    uint8_t p[8] = {0};
-    uint64_t total = 0;
-
-    if(file == SMC5326FileProtocol) {
-        for(size_t j = 0; j < 8; j++) {
-            total |= lut_uni_alarm_smsc[step % 3] << (2 * j);
-            double sub_step = (double)step / 3;
-            step = (uint64_t)floor(sub_step);
-        }
-        total <<= 9;
-        total |= gate_smsc;
-
-        for(int i = 0; i < 8; i++) {
-            p[i] = (uint8_t)(total >> 8 * (7 - i)) & 0xFF;
-        }
-    } else if(file == UNILARMFileProtocol) {
-        for(size_t j = 0; j < 8; j++) {
-            total |= lut_uni_alarm_smsc[step % 3] << (2 * j);
-            double sub_step = (double)step / 3;
-            step = (uint64_t)floor(sub_step);
-        }
-        total <<= 9;
-        total |= gate_uni_alarm;
-
-        for(int i = 0; i < 8; i++) {
-            p[i] = (uint8_t)(total >> 8 * (7 - i)) & 0xFF;
-        }
-    } else if(file == PT2260FileProtocol) {
-        for(size_t j = 0; j < 8; j++) {
-            total |= lut_pt2260[step % 3] << (2 * j);
-            double sub_step = (double)step / 3;
-            step = (uint64_t)floor(sub_step);
-        }
-        total <<= 8;
-        total |= gate_pt2260;
-
-        for(int i = 0; i < 8; i++) {
-            p[i] = (uint8_t)(total >> 8 * (7 - i)) & 0xFF;
-        }
-    } else if(file == PT2262FileProtocol) {
-        uint64_t gate_pt2262 = 0x03; // 11
-        uint8_t opencode_var = opencode;
-        if(opencode_var == 0) {
-            gate_pt2262 = 0x03; // 0001 PT2262常见抬杆码3
-        }
-        if(opencode_var == 1) {
-            gate_pt2262 = 0x0C; // 0010 PT2262常见抬杆码12
-        }
-        if(opencode_var == 2) {
-            gate_pt2262 = 0x30; // 0100 PT2262常见抬杆码48
-        }
-        if(opencode_var == 3) {
-            gate_pt2262 = 0xC0; // 1000 PT2262常见抬杆码192
-        }
-        if(opencode_var == 4) {
-            gate_pt2262 = 0xF0; // 1100 PT2262常见抬杆码240
-        }
-        if(opencode_var == 5) {
-            gate_pt2262 = 0x10; // 0F00 PT2262常见抬杆码16
-        }
-        if(opencode_var == 6) {
-            gate_pt2262 = 0x04; // 00F0 PT2262常见抬杆码4
-        }
-        if(opencode_var == 7) {
-            gate_pt2262 = 0x40; // F000 PT2262常见抬杆码64
-        }
-        if(opencode_var == 8) {
-            gate_pt2262 = 0xC3; // 1001 PT2262常见抬杆码195
-        }
-        for(size_t j = 0; j < 8; j++) {
-            total |= lut_pt2262[step % 3] << (2 * j);
-            double sub_step = (double)step / 3;
-            step = (uint64_t)floor(sub_step);
-        }
-        total <<= 8;
-        total |= gate_pt2262;
-
-        for(int i = 0; i < 8; i++) {
-            p[i] = (uint8_t)(total >> 8 * (7 - i)) & 0xFFU;
-        }
-    } else {
-        for(int i = 0; i < 8; i++) {
-            p[i] = (uint8_t)(step >> 8 * (7 - i)) & 0xFF;
+static void subbrute_write_key_text(char out[SUBBRUTE_KEY_TEXT_LEN + 1], const uint8_t key[8]) {
+    size_t n = 0;
+    for(size_t i = 0; i < 8; i++) {
+        out[n++] = subbrute_hex_digits[key[i] >> 4];
+        out[n++] = subbrute_hex_digits[key[i] & 0x0F];
+        if(i < 7) {
+            out[n++] = ' ';
         }
     }
+    out[n] = '\0';
+}
 
-    size_t size = sizeof(uint64_t);
-    for(size_t i = 0; i < size; i++) {
-        if(p[i] != 0) {
-            furi_string_cat_printf(candidate, "%02X", p[i]);
-        } else {
-            furi_string_cat_printf(candidate, "%s", "00");
-        }
-
-        if(i < size - 1) {
-            furi_string_push_back(candidate, ' ');
-        }
+static char* subbrute_put_str(char* p, const char* text) {
+    while(*text) {
+        *p++ = *text++;
     }
+    return p;
+}
 
-#ifdef FURI_DEBUG
-    FURI_LOG_D(TAG, "candidate: %s, step: %lld", furi_string_get_cstr(candidate), step);
-#endif
+static char* subbrute_put_u32(char* p, uint32_t value) {
+    char tmp[10];
+    uint8_t n = 0;
+    do {
+        tmp[n++] = (char)('0' + (value % 10));
+        value /= 10;
+    } while(value);
+    while(n > 0) {
+        *p++ = tmp[--n];
+    }
+    return p;
+}
+
+// FlipperFormat body the protocol deserializer reads. Built on the stack.
+static void subbrute_write_payload(
+    Stream* stream,
+    uint8_t bits,
+    const char* key_text,
+    uint32_t te,
+    uint8_t repeat) {
+    char body[80];
+    char* p = body;
+    p = subbrute_put_str(p, "Bit: ");
+    p = subbrute_put_u32(p, bits);
+    p = subbrute_put_str(p, "\nKey: ");
+    p = subbrute_put_str(p, key_text);
+    if(te) {
+        p = subbrute_put_str(p, "\nTE: ");
+        p = subbrute_put_u32(p, te);
+    }
+    p = subbrute_put_str(p, "\nRepeat: ");
+    p = subbrute_put_u32(p, repeat);
+    p = subbrute_put_str(p, "\n");
+
+    stream_clean(stream);
+    stream_write(stream, (const uint8_t*)body, (size_t)(p - body));
+    stream_rewind(stream);
 }
 
 void subbrute_protocol_default_payload(
@@ -837,33 +826,11 @@ void subbrute_protocol_default_payload(
     uint32_t te,
     uint8_t repeat,
     uint8_t opencode) {
-    FuriString* candidate = furi_string_alloc();
-    subbrute_protocol_create_candidate_for_default(candidate, file, step, opencode);
-
-#ifdef FURI_DEBUG
-    FURI_LOG_D(
-        TAG,
-        "candidate: %s, step: %lld, repeat: %d, te: %s",
-        furi_string_get_cstr(candidate),
-        step,
-        repeat,
-        te ? "true" : "false");
-#endif
-    stream_clean(stream);
-    if(te) {
-        stream_write_format(
-            stream,
-            subbrute_key_small_with_tail,
-            bits,
-            furi_string_get_cstr(candidate),
-            te,
-            repeat);
-    } else {
-        stream_write_format(
-            stream, subbrute_key_small_no_tail, bits, furi_string_get_cstr(candidate), repeat);
-    }
-
-    furi_string_free(candidate);
+    uint8_t key[8];
+    char key_text[SUBBRUTE_KEY_TEXT_LEN + 1];
+    subbrute_key_bytes_default(key, file, step, opencode);
+    subbrute_write_key_text(key_text, key);
+    subbrute_write_payload(stream, bits, key_text, te, repeat);
 }
 
 void subbrute_protocol_file_payload(
@@ -875,35 +842,11 @@ void subbrute_protocol_file_payload(
     uint8_t bit_index,
     uint64_t file_key,
     bool two_bytes) {
-    FuriString* candidate = furi_string_alloc();
-    subbrute_protocol_create_candidate_for_existing_file(
-        candidate, step, bit_index, file_key, two_bytes);
-
-#ifdef FURI_DEBUG
-    FURI_LOG_D(
-        TAG,
-        "candidate: %s, step: %lld, repeat: %d, te: %s",
-        furi_string_get_cstr(candidate),
-        step,
-        repeat,
-        te ? "true" : "false");
-#endif
-    stream_clean(stream);
-
-    if(te) {
-        stream_write_format(
-            stream,
-            subbrute_key_small_with_tail,
-            bits,
-            furi_string_get_cstr(candidate),
-            te,
-            repeat);
-    } else {
-        stream_write_format(
-            stream, subbrute_key_small_no_tail, bits, furi_string_get_cstr(candidate), repeat);
-    }
-
-    furi_string_free(candidate);
+    uint8_t key[8];
+    char key_text[SUBBRUTE_KEY_TEXT_LEN + 1];
+    subbrute_key_bytes_file(key, step, bit_index, file_key, two_bytes);
+    subbrute_write_key_text(key_text, key);
+    subbrute_write_payload(stream, bits, key_text, te, repeat);
 }
 
 void subbrute_protocol_default_generate_file(
@@ -915,12 +858,10 @@ void subbrute_protocol_default_generate_file(
     uint8_t bits,
     uint32_t te,
     uint8_t opencode) {
-    FuriString* candidate = furi_string_alloc();
-    subbrute_protocol_create_candidate_for_default(candidate, file, step, opencode);
-
-#ifdef FURI_DEBUG
-    FURI_LOG_D(TAG, "candidate: %s, step: %lld", furi_string_get_cstr(candidate), step);
-#endif
+    uint8_t key[8];
+    char key_text[SUBBRUTE_KEY_TEXT_LEN + 1];
+    subbrute_key_bytes_default(key, file, step, opencode);
+    subbrute_write_key_text(key_text, key);
     stream_clean(stream);
 
     if(te) {
@@ -931,7 +872,7 @@ void subbrute_protocol_default_generate_file(
             subbrute_protocol_preset(preset),
             subbrute_protocol_file(file),
             bits,
-            furi_string_get_cstr(candidate),
+            key_text,
             te);
     } else {
         stream_write_format(
@@ -941,10 +882,8 @@ void subbrute_protocol_default_generate_file(
             subbrute_protocol_preset(preset),
             subbrute_protocol_file(file),
             bits,
-            furi_string_get_cstr(candidate));
+            key_text);
     }
-
-    furi_string_free(candidate);
 }
 
 void subbrute_protocol_file_generate_file(
@@ -958,10 +897,10 @@ void subbrute_protocol_file_generate_file(
     uint8_t bit_index,
     uint64_t file_key,
     bool two_bytes) {
-    FuriString* candidate = furi_string_alloc();
-    subbrute_protocol_create_candidate_for_existing_file(
-        candidate, step, bit_index, file_key, two_bytes);
-
+    uint8_t key[8];
+    char key_text[SUBBRUTE_KEY_TEXT_LEN + 1];
+    subbrute_key_bytes_file(key, step, bit_index, file_key, two_bytes);
+    subbrute_write_key_text(key_text, key);
     stream_clean(stream);
 
     if(te) {
@@ -972,7 +911,7 @@ void subbrute_protocol_file_generate_file(
             subbrute_protocol_preset(preset),
             subbrute_protocol_file(file),
             bits,
-            furi_string_get_cstr(candidate),
+            key_text,
             te);
     } else {
         stream_write_format(
@@ -982,10 +921,8 @@ void subbrute_protocol_file_generate_file(
             subbrute_protocol_preset(preset),
             subbrute_protocol_file(file),
             bits,
-            furi_string_get_cstr(candidate));
+            key_text);
     }
-
-    furi_string_free(candidate);
 }
 
 uint64_t

@@ -126,6 +126,11 @@ bool subbrute_worker_init_default_attack(
         subbrute_worker_stop(instance);
     }
 
+    if(instance->transmitter != NULL) {
+        subghz_transmitter_free(instance->transmitter);
+        instance->transmitter = NULL;
+    }
+
     instance->attack = attack_type;
     instance->frequency = protocol->frequency;
     instance->preset = protocol->preset;
@@ -174,6 +179,11 @@ bool subbrute_worker_init_file_attack(
     if(instance->worker_running) {
         FURI_LOG_W(TAG, "Init Worker when it's running");
         subbrute_worker_stop(instance);
+    }
+
+    if(instance->transmitter != NULL) {
+        subghz_transmitter_free(instance->transmitter);
+        instance->transmitter = NULL;
     }
 
     instance->attack = SubBruteAttackLoadFile;
@@ -278,6 +288,7 @@ bool subbrute_worker_transmit_current_key(SubBruteWorker* instance, uint64_t ste
 
     bool result;
     instance->protocol_name = subbrute_protocol_file(instance->file);
+    subbrute_worker_prepare_radio(instance);
     FlipperFormat* flipper_format = flipper_format_string_alloc();
     Stream* stream = flipper_format_get_raw_stream(flipper_format);
 
@@ -342,32 +353,53 @@ void subbrute_worker_set_callback(
     instance->context = context;
 }
 
+// One attack uses one frequency and one preset. Rectum's load_preset issues
+// SRES, which clears FREQ, so frequency is programmed once here. Those
+// registers survive SIDLE. Each start_async_tx issues STX, and every preset
+// sets MCSM0 to 0x18 (FS_AUTOCAL on IDLE to TX), so each code is calibrated
+// without rewriting the chip. Same path on the internal and external CC1101.
+static void subbrute_worker_prepare_radio(SubBruteWorker* instance) {
+    subghz_devices_idle(instance->radio_device);
+    subghz_devices_load_preset(instance->radio_device, instance->preset, NULL);
+    subghz_devices_set_frequency(instance->radio_device, instance->frequency);
+}
+
+static bool subbrute_worker_ensure_transmitter(SubBruteWorker* instance) {
+    if(instance->transmitter != NULL) {
+        return true;
+    }
+    instance->transmitter =
+        subghz_transmitter_alloc_init(instance->environment, instance->protocol_name);
+    return instance->transmitter != NULL;
+}
+
 void subbrute_worker_subghz_transmit(SubBruteWorker* instance, FlipperFormat* flipper_format) {
     const uint8_t timeout = instance->tx_timeout_ms;
     while(instance->transmit_mode) {
         furi_delay_ms(timeout);
     }
     instance->transmit_mode = true;
-    if(instance->transmitter != NULL) {
-        subghz_transmitter_free(instance->transmitter);
-        instance->transmitter = NULL;
+
+    if(!subbrute_worker_ensure_transmitter(instance)) {
+        FURI_LOG_E(TAG, "Failed to allocate transmitter");
+        instance->transmit_mode = false;
+        return;
     }
 
-    // instance->protocol_name = subbrute_protocol_file(instance->file);
+    // Payload writer leaves the stream at position 0. Rewind covers a caller
+    // that wrote without rewinding.
+    stream_rewind(flipper_format_get_raw_stream(flipper_format));
+    if(subghz_transmitter_deserialize(instance->transmitter, flipper_format) !=
+       SubGhzProtocolStatusOk) {
+        FURI_LOG_E(TAG, "Failed to deserialize payload");
+        instance->transmit_mode = false;
+        return;
+    }
 
-    instance->transmitter =
-        subghz_transmitter_alloc_init(instance->environment, instance->protocol_name);
-    subghz_transmitter_deserialize(instance->transmitter, flipper_format);
-
-    subghz_devices_reset(instance->radio_device);
-    subghz_devices_idle(instance->radio_device);
-    subghz_devices_load_preset(instance->radio_device, instance->preset, NULL);
-    subghz_devices_set_frequency(
-        instance->radio_device, instance->frequency); // TODO is freq valid check
-
-    if(subghz_devices_set_tx(instance->radio_device)) {
-        subghz_devices_start_async_tx(
-            instance->radio_device, subghz_transmitter_yield, instance->transmitter);
+    // start_async_tx arms the modulator, then calls tx() itself. An earlier
+    // set_tx would key the PA before GD0 is connected.
+    if(subghz_devices_start_async_tx(
+           instance->radio_device, subghz_transmitter_yield, instance->transmitter)) {
         while(!subghz_devices_is_async_complete_tx(instance->radio_device)) {
             furi_delay_ms(timeout);
         }
@@ -375,17 +407,9 @@ void subbrute_worker_subghz_transmit(SubBruteWorker* instance, FlipperFormat* fl
     }
 
     subghz_devices_idle(instance->radio_device);
-
     subghz_transmitter_stop(instance->transmitter);
-    subghz_transmitter_free(instance->transmitter);
-    instance->transmitter = NULL;
 
     instance->transmit_mode = false;
-
-    Stream* stream = flipper_format_get_raw_stream(flipper_format);
-    stream_rewind(stream);
-    //test_read_full_stream(stream, "Transmit data");
-
     subghz_custom_btns_reset();
 }
 
@@ -424,6 +448,7 @@ int32_t subbrute_worker_thread(void* context) {
     subbrute_worker_send_callback(instance);
 
     instance->protocol_name = subbrute_protocol_file(instance->file);
+    subbrute_worker_prepare_radio(instance);
 
     FlipperFormat* flipper_format = flipper_format_string_alloc();
     Stream* stream = flipper_format_get_raw_stream(flipper_format);
