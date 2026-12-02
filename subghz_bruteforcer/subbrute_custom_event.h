@@ -94,4 +94,6 @@ typedef enum {
     SubBruteCustomEventTypePopupClosed,
 
     SubBruteCustomEventTypeLoadFile,
+    SubBruteCustomEventTypeMetaBruteSelect,
+    SubBruteCustomEventTypeMetaBruteRun,
 } SubBruteCustomEvent;

@@ -116,6 +116,7 @@ typedef enum {
  * - `SubBruteAttackPT226024bit330`: PT2260 24-bit 330 MHz sub-brute attack.
  * - `SubBruteAttackPT226024bit390`: PT2260 24-bit 390 MHz sub-brute attack.
  * - `SubBruteAttackPT226024bit433`: PT2260 24-bit 433 MHz sub-brute attack.
+ * - `SubBruteAttackMetaBrute`: Queue multiple protocol/frequency attacks in sequence.
  * - `SubBruteAttackLoadFile`: Sub-brute attack using values loaded from a file.
  * - `SubBruteAttackTotalCount`: Total number of sub-brute attacks.
  */
@@ -163,6 +164,7 @@ typedef enum {
     SubBruteAttackPT226224bit430,
     SubBruteAttackPT226224bit4305,
     SubBruteAttackPT226224bit433,
+    SubBruteAttackMetaBrute,
     SubBruteAttackLoadFile,
     SubBruteAttackTotalCount,
 } SubBruteAttacks;

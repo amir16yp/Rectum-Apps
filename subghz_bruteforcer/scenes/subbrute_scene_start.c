@@ -72,6 +72,13 @@ bool subbrute_scene_start_on_event(void* context, SceneManagerEvent event) {
             scene_manager_next_scene(instance->scene_manager, SubBruteSceneSetupAttack);
 
             consumed = true;
+        } else if(event.event == SubBruteCustomEventTypeMetaBruteSelect) {
+            instance->settings->last_index = subbrute_main_view_get_index(instance->view_main);
+            subbrute_settings_set_repeats(
+                instance->settings, subbrute_main_view_get_repeats(instance->view_main));
+            subbrute_settings_save(instance->settings);
+            scene_manager_next_scene(instance->scene_manager, SubBruteSceneMetaBruteSelect);
+            consumed = true;
         } else if(event.event == SubBruteCustomEventTypeLoadFile) {
             //uint8_t extra_repeats = subbrute_main_view_get_extra_repeats(instance->view_main);
 

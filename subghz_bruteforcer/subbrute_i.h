@@ -32,6 +32,7 @@
 #include "helpers/subbrute_worker.h"
 #include "views/subbrute_attack_view.h"
 #include "views/subbrute_main_view.h"
+#include "views/subbrute_metabrute_view.h"
 
 #define SUB_BRUTE_FORCER_VERSION "Sub-GHz BruteForcer 4.0"
 
@@ -56,6 +57,7 @@ typedef enum {
     SubBruteViewWidget,
     SubBruteViewStack,
     SubBruteViewVarList,
+    SubBruteViewMetaBrute,
 } SubBruteView;
 
 /**
@@ -84,7 +86,14 @@ struct SubBruteState {
     /** Views */
     SubBruteMainView* view_main; /**< Main menu */
     SubBruteAttackView* view_attack; /**< View for attack and setup current protocol */
+    SubBruteMetaBruteView* view_metabrute; /**< MetaBrute checklist */
     SubBruteView current_view;
+
+    bool metabrute_active;
+    bool metabrute_skip_setup;
+    uint8_t metabrute_queue[SubBruteAttackMetaBrute];
+    uint8_t metabrute_queue_len;
+    uint8_t metabrute_queue_pos;
 
     SceneManager* scene_manager; /**< Scene manager */
 

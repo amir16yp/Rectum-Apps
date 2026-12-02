@@ -484,6 +484,9 @@ const SubBruteProtocol subbrute_protocol_holtek_12bit_am_915 = {
 const SubBruteProtocol subbrute_protocol_load_file =
     {0, 0, 0, 3, 0, FuriHalSubGhzPresetOok650Async, UnknownFileProtocol};
 
+const SubBruteProtocol subbrute_protocol_metabrute =
+    {0, 0, 0, 3, 0, FuriHalSubGhzPresetOok650Async, UnknownFileProtocol};
+
 static const char* subbrute_protocol_names[] = {
     [SubBruteAttackCAME12bit303] = "CAME 12bit 303MHz",
     [SubBruteAttackCAME12bit307] = "CAME 12bit 307MHz",
@@ -528,6 +531,7 @@ static const char* subbrute_protocol_names[] = {
     [SubBruteAttackPT226224bit430] = "PT2262 24bit 430MHz",
     [SubBruteAttackPT226224bit4305] = "PT2262 24bit 430.5MHz",
     [SubBruteAttackPT226224bit433] = "PT2262 24bit 433MHz",
+    [SubBruteAttackMetaBrute] = "MetaBrute (queue)",
     [SubBruteAttackLoadFile] = "BF existing dump",
     [SubBruteAttackTotalCount] = "Total Count",
 };
@@ -587,6 +591,7 @@ const SubBruteProtocol* subbrute_protocol_registry[] = {
     [SubBruteAttackPT226224bit430] = &subbrute_protocol_pt2262_24bit_430,
     [SubBruteAttackPT226224bit4305] = &subbrute_protocol_pt2262_24bit_430_5,
     [SubBruteAttackPT226224bit433] = &subbrute_protocol_pt2262_24bit_433,
+    [SubBruteAttackMetaBrute] = &subbrute_protocol_metabrute,
     [SubBruteAttackLoadFile] = &subbrute_protocol_load_file};
 
 static const char* subbrute_protocol_file_types[] = {

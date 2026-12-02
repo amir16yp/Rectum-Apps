@@ -16,6 +16,7 @@
 typedef struct {
     uint8_t repeat_values[SubBruteAttackTotalCount]; /**< Array of repeat values */
     uint32_t last_index; /**< Last index used */
+    uint64_t metabrute_mask; /**< Selected attacks for MetaBrute queue */
 } SubBruteSettings;
 
 /**

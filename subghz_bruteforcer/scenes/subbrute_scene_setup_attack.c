@@ -1,4 +1,5 @@
 #include "../subbrute_i.h"
+#include "../helpers/subbrute_metabrute.h"
 #include "subbrute_scene.h"
 
 #define TAG "SubBruteSceneSetupAttack"
@@ -51,6 +52,11 @@ void subbrute_scene_setup_attack_on_enter(void* context) {
     instance->current_view = SubBruteViewAttack;
     subbrute_attack_view_set_callback(view, subbrute_scene_setup_attack_callback, instance);
     view_dispatcher_switch_to_view(instance->view_dispatcher, instance->current_view);
+
+    if(instance->metabrute_skip_setup) {
+        instance->metabrute_skip_setup = false;
+        scene_manager_next_scene(instance->scene_manager, SubBruteSceneRunAttack);
+    }
 }
 
 void subbrute_scene_setup_attack_on_exit(void* context) {
@@ -84,6 +90,9 @@ bool subbrute_scene_setup_attack_on_event(void* context, SceneManagerEvent event
         } else if(event.event == SubBruteCustomEventTypeExtraSettings) {
             scene_manager_next_scene(instance->scene_manager, SubBruteSceneSetupExtra);
         } else if(event.event == SubBruteCustomEventTypeBackPressed) {
+            if(instance->metabrute_active) {
+                subbrute_metabrute_reset_session(instance);
+            }
             subbrute_attack_view_init_values(
                 view,
                 instance->device->attack,

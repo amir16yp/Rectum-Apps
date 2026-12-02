@@ -104,6 +104,17 @@ SubBruteState* subbrute_alloc() {
         SubBruteViewAttack,
         subbrute_attack_view_get_view(instance->view_attack));
 
+    instance->view_metabrute = subbrute_metabrute_view_alloc();
+    view_dispatcher_add_view(
+        instance->view_dispatcher,
+        SubBruteViewMetaBrute,
+        subbrute_metabrute_view_get_view(instance->view_metabrute));
+
+    instance->metabrute_active = false;
+    instance->metabrute_skip_setup = false;
+    instance->metabrute_queue_len = 0;
+    instance->metabrute_queue_pos = 0;
+
     instance->settings = subbrute_settings_alloc();
     subbrute_settings_load(instance->settings);
 
@@ -142,6 +153,9 @@ void subbrute_free(SubBruteState* instance) {
     // View Attack
     view_dispatcher_remove_view(instance->view_dispatcher, SubBruteViewAttack);
     subbrute_attack_view_free(instance->view_attack);
+
+    view_dispatcher_remove_view(instance->view_dispatcher, SubBruteViewMetaBrute);
+    subbrute_metabrute_view_free(instance->view_metabrute);
 
     // TextInput
     view_dispatcher_remove_view(instance->view_dispatcher, SubBruteViewTextInput);

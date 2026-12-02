@@ -7,8 +7,9 @@
 #define SUBBRUTE_SETTINGS_FILE_VERSION 1
 #define SUBBRUTE_SETTINGS_PATH         APP_DATA_PATH("bruteforcer.settings")
 
-#define SUBBRUTE_FIELD_LAST_INDEX    "LastIndex"
-#define SUBBRUTE_FIELD_REPEAT_VALUES "RepeatValue"
+#define SUBBRUTE_FIELD_LAST_INDEX      "LastIndex"
+#define SUBBRUTE_FIELD_REPEAT_VALUES   "RepeatValue"
+#define SUBBRUTE_FIELD_METABRUTE_MASK  "MetaBruteMask"
 
 SubBruteSettings* subbrute_settings_alloc(void) {
     SubBruteSettings* instance = malloc(sizeof(SubBruteSettings));
@@ -27,9 +28,11 @@ void subbrute_settings_load(SubBruteSettings* instance) {
     FlipperFormat* fff_data_file = flipper_format_file_alloc(storage);
 
     uint32_t temp_last_index = 0;
+    uint64_t temp_metabrute_mask = 0;
     uint8_t temp_repeat_values[SubBruteAttackTotalCount] = {0};
     bool was_read_last_index = false;
     bool was_read_repeat_values = false;
+    bool was_read_metabrute_mask = false;
 
     storage_common_migrate(
         storage, EXT_PATH("subghz-bruteforcer.settings"), SUBBRUTE_SETTINGS_PATH);
@@ -43,6 +46,11 @@ void subbrute_settings_load(SubBruteSettings* instance) {
             SUBBRUTE_FIELD_REPEAT_VALUES,
             temp_repeat_values,
             SubBruteAttackTotalCount);
+        was_read_metabrute_mask = flipper_format_read_hex(
+            fff_data_file,
+            SUBBRUTE_FIELD_METABRUTE_MASK,
+            (uint8_t*)&temp_metabrute_mask,
+            sizeof(temp_metabrute_mask));
     } else {
         FURI_LOG_E(TAG, "Error open file %s", SUBBRUTE_SETTINGS_PATH);
     }
@@ -70,6 +78,12 @@ void subbrute_settings_load(SubBruteSettings* instance) {
         for(size_t i = 0; i < SubBruteAttackTotalCount; i++) {
             instance->repeat_values[i] = subbrute_protocol_repeats_count(i);
         }
+    }
+
+    if(was_read_metabrute_mask) {
+        instance->metabrute_mask = temp_metabrute_mask & ((1ULL << SubBruteAttackMetaBrute) - 1);
+    } else {
+        instance->metabrute_mask = 0;
     }
 
     flipper_format_file_close(fff_data_file);
@@ -107,6 +121,13 @@ bool subbrute_settings_save(SubBruteSettings* instance) {
                SUBBRUTE_FIELD_REPEAT_VALUES,
                instance->repeat_values,
                SubBruteAttackTotalCount)) {
+            break;
+        }
+        if(!flipper_format_insert_or_update_hex(
+               file,
+               SUBBRUTE_FIELD_METABRUTE_MASK,
+               (uint8_t*)&instance->metabrute_mask,
+               sizeof(instance->metabrute_mask))) {
             break;
         }
         saved = true;

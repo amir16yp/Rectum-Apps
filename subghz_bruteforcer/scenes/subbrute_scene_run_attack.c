@@ -1,4 +1,5 @@
 #include "../subbrute_i.h"
+#include "../helpers/subbrute_metabrute.h"
 #include "subbrute_scene.h"
 
 #define TAG "SubBruteSceneRunAttack"
@@ -71,7 +72,36 @@ bool subbrute_scene_run_attack_on_event(void* context, SceneManagerEvent event) 
             notification_message(instance->notifications, &sequence_display_backlight_on);
             notification_message(instance->notifications, &sequence_double_vibro);
 
-            scene_manager_next_scene(instance->scene_manager, SubBruteSceneSetupAttack);
+            if(instance->metabrute_active) {
+                if(subbrute_metabrute_advance_queue(instance) &&
+                   subbrute_metabrute_prepare_current_attack(instance)) {
+                    instance->device->current_step = 0;
+                    subbrute_attack_view_init_values(
+                        view,
+                        instance->device->attack,
+                        instance->device->max_value,
+                        0,
+                        true,
+                        subbrute_worker_get_repeats(instance->worker));
+                    if(subbrute_worker_is_running(instance->worker)) {
+                        subbrute_worker_stop(instance->worker);
+                    }
+                    subbrute_worker_set_step(instance->worker, 0);
+                    if(!subbrute_worker_start(instance->worker)) {
+                        view_dispatcher_send_custom_event(
+                            instance->view_dispatcher, SubBruteCustomEventTypeError);
+                    } else {
+                        notification_message(instance->notifications, &sequence_blink_start_yellow);
+                    }
+                } else {
+                    subbrute_metabrute_reset_session(instance);
+                    notification_message(instance->notifications, &sequence_success);
+                    scene_manager_search_and_switch_to_previous_scene(
+                        instance->scene_manager, SubBruteSceneStart);
+                }
+            } else {
+                scene_manager_next_scene(instance->scene_manager, SubBruteSceneSetupAttack);
+            }
         } else if(
             event.event == SubBruteCustomEventTypeTransmitNotStarted ||
             event.event == SubBruteCustomEventTypeBackPressed) {
@@ -79,15 +109,25 @@ bool subbrute_scene_run_attack_on_event(void* context, SceneManagerEvent event) 
                 // Notify
                 notification_message(instance->notifications, &sequence_single_vibro);
             }
-            // Stop transmit
-            scene_manager_search_and_switch_to_previous_scene(
-                instance->scene_manager, SubBruteSceneSetupAttack);
+            if(instance->metabrute_active) {
+                subbrute_metabrute_reset_session(instance);
+                scene_manager_search_and_switch_to_previous_scene(
+                    instance->scene_manager, SubBruteSceneStart);
+            } else {
+                scene_manager_search_and_switch_to_previous_scene(
+                    instance->scene_manager, SubBruteSceneSetupAttack);
+            }
         } else if(event.event == SubBruteCustomEventTypeError) {
             notification_message(instance->notifications, &sequence_error);
 
-            // Stop transmit
-            scene_manager_search_and_switch_to_previous_scene(
-                instance->scene_manager, SubBruteSceneSetupAttack);
+            if(instance->metabrute_active) {
+                subbrute_metabrute_reset_session(instance);
+                scene_manager_search_and_switch_to_previous_scene(
+                    instance->scene_manager, SubBruteSceneStart);
+            } else {
+                scene_manager_search_and_switch_to_previous_scene(
+                    instance->scene_manager, SubBruteSceneSetupAttack);
+            }
         } else if(event.event == SubBruteCustomEventTypeUpdateView) {
             //subbrute_attack_view_set_current_step(view, instance->device->current_step);
         }
